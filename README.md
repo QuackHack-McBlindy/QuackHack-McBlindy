@@ -8,6 +8,7 @@
 
 ## **Ecosystem**
 
+- **💾** [nixos-anytime](https://github.com/QuackHack-McBlindy/nixos-anytime) **- automated & offline flake installer.**   
 - **❄️** [tinyFlake](https://github.com/QuackHack-McBlindy/tinyFlake) **- my projects start with a tinyFlake.**   
 - **🛠️** [dotfiles](https://github.com/QuackHack-McBlindy/dotfiles) **- all**+**servers**+**phone**+**scripts**+**lights**+**TVs**+**bed**+**automations**+**everything else.**  
 - **🗣️** [yo](https://github.com/QuackHack-McBlindy/yo) **- fast, flake-native deterministic natural-language command engine with an offline voice interface.**   

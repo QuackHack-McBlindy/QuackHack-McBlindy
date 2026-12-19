@@ -8,7 +8,7 @@
 
 ## **Ecosystem**
 
-- **💾** [nixos-anytime](https://github.com/QuackHack-McBlindy/nixos-anytime) **- automated & offline flake installer.**   
+- **💾** [nixos-anytime](https://github.com/QuackHack-McBlindy/nixos-anytime) **- offline/unattended flake installer.**   
 - **❄️** [tinyFlake](https://github.com/QuackHack-McBlindy/tinyFlake) **- my projects start with a tinyFlake.**   
 - **🛠️** [dotfiles](https://github.com/QuackHack-McBlindy/dotfiles) **- all**+**servers**+**phone**+**scripts**+**lights**+**TVs**+**bed**+**automations**+**everything else.**  
 - **🗣️** [yo](https://github.com/QuackHack-McBlindy/yo) **- fast, flake-native deterministic natural-language command engine with an offline voice interface.**   
@@ -23,7 +23,7 @@
 ## **Misc**  
 
 - **🤯** [prototype](https://github.com/QuackHack-McBlindy/dotfiles/blob/main/bin/disabled/voice/do-bash.nix) **- code as art.**  
-- **🔍** [magnixify](https://github.com/QuackHack-McBlindy/magnixify-gnome-shell-extension) **- improved desktop magnifier.**  
+- **🔍** [magnixify](https://github.com/QuackHack-McBlindy/magnixify-gnome-shell-extension) **- improved desktop magnifier for gnome.**  
 - **🔴** [PokéNix](https://github.com/QuackHack-McBlindy/pokenix) **- pokémon collection website builder.**  
 - **💼** [portfolio](https://quackhack-mcblindy.com/) **- QuackHack-McBLindy.com**  
 

@@ -1,0 +1,39 @@
+name: Update stars
+
+on:
+  schedule:
+    - cron: '0 0 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-star-history:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate total-stars.svg
+        run: bash hooks/star-history.sh
+
+      - name: Commit and push total-stars.svg
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add total-stars.svg
+
+          if git diff --cached --quiet; then
+            echo "No changes to total-stars.svg"
+            exit 0
+          fi
+
+          git commit -m "chore: update total-stars.svg"
+          git push origin main

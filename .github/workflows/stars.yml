@@ -1,8 +1,11 @@
+
 name: Update stars
 
 on:
   schedule:
-    - cron: '0 0 * * 0'
+    # Every day at midnight UTC
+    - cron: '0 0 * * *'
+    
   workflow_dispatch:
 
 permissions:
@@ -18,17 +21,22 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate total-stars.svg
-        run: bash hooks/star-history.sh
+        env:
+          STAR_HISTORY_TOKEN: ${{ secrets.STAR_HISTORY_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_OWNER: QuackHack-McBlindy
+          OUTPUT_FILE: total-stars.svg
+        run: |
+          bash hooks/star-history.sh
 
       - name: Commit and push total-stars.svg
         run: |
-          git config user.name  "github-actions[bot]"
+          git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add total-stars.svg
+          git add home/total-stars.svg
 
           if git diff --cached --quiet; then
             echo "No changes to total-stars.svg"

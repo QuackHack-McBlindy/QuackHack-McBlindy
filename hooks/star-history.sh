@@ -4,7 +4,7 @@ set -Eeuo pipefail
 OWNER="${GITHUB_OWNER:-QuackHack-McBlindy}"
 OUTPUT="${OUTPUT_FILE:-total-stars.svg}"
 API="https://api.github.com"
-API_VERSION="2026-03-10"
+API_VERSION="2022-11-28"
 
 if ! command -v gh >/dev/null 2>&1; then
     echo "Error: GitHub CLI (gh) is required." >&2
@@ -16,10 +16,15 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! command -v curl >/dev/null 2>&1; then
+    echo "Error: curl is required." >&2
+    exit 1
+fi
+
 TOKEN="${STAR_HISTORY_TOKEN:-${GITHUB_TOKEN:-$(gh auth token 2>/dev/null || true)}}"
 
 if [[ -z "$TOKEN" ]]; then
-    echo "Error: No GitHub token found. Run: gh auth login" >&2
+    echo "Error: No GitHub token found." >&2
     exit 1
 fi
 
@@ -30,35 +35,60 @@ trap 'rm -rf "$tmp"' EXIT
 
 api_get() {
     local url="$1"
-    shift
+    local output="$2"
+    local accept="${3:-application/vnd.github+json}"
+    local status
 
-    curl --fail --silent --show-error \
+    status="$(curl \
+        --silent \
+        --show-error \
         --retry 3 \
         --retry-delay 2 \
+        --output "$output" \
+        --write-out '%{http_code}' \
         -H "Authorization: Bearer $TOKEN" \
-        -H "Accept: application/vnd.github+json" \
+        -H "Accept: $accept" \
         -H "X-GitHub-Api-Version: $API_VERSION" \
-        "$@" \
-        "$url"
+        "$url")" || {
+            echo "Error: Request failed: $url" >&2
+            return 1
+        }
+
+    if [[ "$status" != "200" ]]; then
+        echo "GitHub API returned HTTP $status for:" >&2
+        echo "$url" >&2
+        if jq -e . "$output" >/dev/null 2>&1; then
+            jq . "$output" >&2
+        else
+            cat "$output" >&2
+        fi
+        return 1
+    fi
 }
 
 echo "Fetching repositories owned by $OWNER..."
 
-api_get "$API/user/repos?per_page=100&sort=updated&affiliation=owner&page=1" \
-    > "$tmp/repos.json"
+api_get \
+    "$API/user/repos?per_page=100&sort=updated&affiliation=owner&page=1" \
+    "$tmp/repos.json"
 
 page=2
+
 while :; do
-    api_get "$API/user/repos?per_page=100&sort=updated&affiliation=owner&page=$page" \
-        > "$tmp/repos-page.json"
+    api_get \
+        "$API/user/repos?per_page=100&sort=updated&affiliation=owner&page=$page" \
+        "$tmp/repos-page.json"
 
     count="$(jq 'length' "$tmp/repos-page.json")"
     [[ "$count" -gt 0 ]] || break
 
-    jq -s '.[0] + .[1]' "$tmp/repos.json" "$tmp/repos-page.json" \
+    jq -s '.[0] + .[1]' \
+        "$tmp/repos.json" \
+        "$tmp/repos-page.json" \
         > "$tmp/repos-combined.json"
 
     mv "$tmp/repos-combined.json" "$tmp/repos.json"
+
     ((page += 1))
 done
 
@@ -75,7 +105,6 @@ if [[ "$repo_count" -eq 0 ]]; then
     exit 1
 fi
 
-
 : > "$tmp/stars.jsonl"
 
 while IFS= read -r repo; do
@@ -87,20 +116,16 @@ while IFS= read -r repo; do
     while :; do
         url="$API/repos/$full_name/stargazers?per_page=100&page=$page"
 
-        if ! response="$(
-            api_get "$url" \
-                -H "Accept: application/vnd.github.star+json"
-        )"; then
-            echo "Failed to fetch stargazers for $full_name." >&2
-            echo "Check token permissions and repository access." >&2
-            exit 1
-        fi
+        api_get \
+            "$url" \
+            "$tmp/stargazers.json" \
+            "application/vnd.github.star+json"
 
-        count="$(jq 'length' <<< "$response")"
+        count="$(jq 'length' "$tmp/stargazers.json")"
         [[ "$count" -gt 0 ]] || break
 
-        jq -r '.[].starred_at // empty' <<< "$response" \
-            >> "$tmp/stars.jsonl"
+        jq -r '.[].starred_at // empty' \
+            "$tmp/stargazers.json" >> "$tmp/stars.jsonl"
 
         ((page += 1))
     done
@@ -183,8 +208,17 @@ jq -r \
 ' "$tmp/points.json" > "$tmp/path.txt"
 
 path="$(cat "$tmp/path.txt")"
-
 latest="$(jq '.[-1].total' "$tmp/points.json")"
+
+last_y="$(jq -r \
+    --argjson top "$TOP" \
+    --argjson ph "$PLOT_HEIGHT" \
+    --argjson max "$max_stars" \
+    '.[-1] | ($top + ($ph - (.total / $max * $ph)))' \
+    "$tmp/points.json")"
+
+first_date="$(date -u -d "@$first_time" '+%Y-%m-%d' 2>/dev/null || date -u -r "$first_time" '+%Y-%m-%d')"
+last_date="$(date -u -d "@$last_time" '+%Y-%m-%d' 2>/dev/null || date -u -r "$last_time" '+%Y-%m-%d')"
 
 cat > "$OUTPUT" <<SVG
 <svg xmlns="http://www.w3.org/2000/svg"
@@ -227,7 +261,6 @@ cat > "$OUTPUT" <<SVG
             opacity="0.4"/>
     </pattern>
   </defs>
-
 
   <rect width="100%" height="100%" rx="16"
         fill="url(#background)"/>
@@ -304,14 +337,14 @@ cat > "$OUTPUT" <<SVG
         stroke-linejoin="round"/>
 
   <circle cx="$((WIDTH - RIGHT))"
-          cy="$(jq -r --argjson top "$TOP" --argjson ph "$PLOT_HEIGHT" --argjson max "$max_stars" '.[-1] | ($top + ($ph - (.total / $max * $ph)))' "$tmp/points.json")"
+          cy="$last_y"
           r="9"
           fill="#00e5ff"
           opacity="0.18"
           filter="url(#softGlow)"/>
 
   <circle cx="$((WIDTH - RIGHT))"
-          cy="$(jq -r --argjson top "$TOP" --argjson ph "$PLOT_HEIGHT" --argjson max "$max_stars" '.[-1] | ($top + ($ph - (.total / $max * $ph)))' "$tmp/points.json")"
+          cy="$last_y"
           r="4"
           fill="#ffffff"
           stroke="#00e5ff"
@@ -327,7 +360,7 @@ cat > "$OUTPUT" <<SVG
         fill="#7185a3"
         font-family="sans-serif"
         font-size="12">
-    $(date -u -d "@$first_time" '+%Y-%m-%d' 2>/dev/null || date -u -r "$first_time" '+%Y-%m-%d')
+    $first_date
   </text>
 
   <text x="$((WIDTH - RIGHT))" y="$((HEIGHT - 25))"
@@ -335,7 +368,7 @@ cat > "$OUTPUT" <<SVG
         font-family="sans-serif"
         font-size="12"
         text-anchor="end">
-    $(date -u -d "@$last_time" '+%Y-%m-%d' 2>/dev/null || date -u -r "$last_time" '+%Y-%m-%d')
+    $last_date
   </text>
 
   <text x="$LEFT" y="$((HEIGHT - 45))"
@@ -356,8 +389,7 @@ cat > "$OUTPUT" <<SVG
 </svg>
 SVG
 
-
-
 echo "Chart written to $OUTPUT"
 echo "Total stars: $latest"
+
 git add "$OUTPUT"

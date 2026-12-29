@@ -17,42 +17,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Generate, commit, and push total-stars.svg
         run: |
+          bash <<'SCRIPT_EOF'
           #!/usr/bin/env bash
           set -Eeuo pipefail
 
-          OWNER="${GITHUB_OWNER:-QuackHack-McBlindy}"
-          OUTPUT="${OUTPUT_FILE:-total-stars.svg}"
+          OWNER="QuackHack-McBlindy"
+          OUTPUT="total-stars.svg"
           API="https://api.github.com"
           API_VERSION="2022-11-28"
 
-          if ! command -v gh >/dev/null 2>&1; then
-              echo "Error: GitHub CLI (gh) is required." >&2
-              exit 1
-          fi
-
-          if ! command -v jq >/dev/null 2>&1; then
-              echo "Error: jq is required." >&2
-              exit 1
-          fi
-
-          if ! command -v curl >/dev/null 2>&1; then
-              echo "Error: curl is required." >&2
-              exit 1
-          fi
-
-          TOKEN="${STAR_HISTORY_TOKEN:-${GITHUB_TOKEN:-$(gh auth token 2>/dev/null || true)}}"
+          TOKEN="${{ github.token }}"
 
           if [[ -z "$TOKEN" ]]; then
               echo "Error: No GitHub token found." >&2
               exit 1
           fi
-
-          mkdir -p "$(dirname "$OUTPUT")"
 
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
@@ -93,14 +75,14 @@ jobs:
           echo "Fetching repositories owned by $OWNER..."
 
           api_get \
-              "$API/user/repos?per_page=100&sort=updated&affiliation=owner&page=1" \
+              "$API/users/$OWNER/repos?per_page=100&sort=updated&page=1" \
               "$tmp/repos.json"
 
           page=2
 
           while :; do
               api_get \
-                  "$API/user/repos?per_page=100&sort=updated&affiliation=owner&page=$page" \
+                  "$API/users/$OWNER/repos?per_page=100&sort=updated&page=$page" \
                   "$tmp/repos-page.json"
 
               count="$(jq 'length' "$tmp/repos-page.json")"
@@ -428,3 +410,4 @@ jobs:
 
           git commit -m "chore: update total-stars.svg"
           git push
+          SCRIPT_EOF

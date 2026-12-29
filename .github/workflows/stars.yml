@@ -1,11 +1,8 @@
-
 name: Update stars
 
 on:
   schedule:
-    # Every day at midnight UTC
     - cron: '0 0 * * *'
-    
   workflow_dispatch:
 
 permissions:
@@ -27,9 +24,8 @@ jobs:
           STAR_HISTORY_TOKEN: ${{ secrets.STAR_HISTORY_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_OWNER: QuackHack-McBlindy
-          OUTPUT_FILE: total-stars.svg
-        run: |
-          bash hooks/star-history.sh
+          OUTPUT_FILE: home/total-stars.svg
+        run: bash hooks/star-history.sh
 
       - name: Commit and push total-stars.svg
         run: |

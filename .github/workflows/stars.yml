@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Generate, commit, and push total-stars.svg
+        env:
+          STAR_HISTORY_TOKEN: ${{ secrets.STAR_HISTORY_TOKEN }}
         run: |
           bash <<'SCRIPT_EOF'
           #!/usr/bin/env bash
@@ -30,101 +32,54 @@ jobs:
           API_VERSION="2022-11-28"
           GRAPHQL_URL="https://api.github.com/graphql"
 
-          TOKEN="${{ github.token }}"
-
+          TOKEN="${STAR_HISTORY_TOKEN:-}"
           if [[ -z "$TOKEN" ]]; then
-              echo "Error: No GitHub token found." >&2
+              echo "Error: STAR_HISTORY_TOKEN secret is not set." >&2
               exit 1
           fi
 
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
 
-          # ---------- REST helper (still used for listing repositories) ----------
           api_get() {
-              local url="$1"
-              local output="$2"
-              local accept="${3:-application/vnd.github+json}"
-              local status
-
-              status="$(curl \
-                  --silent \
-                  --show-error \
-                  --retry 3 \
-                  --retry-delay 2 \
-                  --output "$output" \
-                  --write-out '%{http_code}' \
+              local url="$1" output="$2" accept="${3:-application/vnd.github+json}" status
+              status="$(curl --silent --show-error --retry 3 --retry-delay 2 \
+                  --output "$output" --write-out '%{http_code}' \
                   -H "Authorization: Bearer $TOKEN" \
                   -H "Accept: $accept" \
                   -H "X-GitHub-Api-Version: $API_VERSION" \
-                  "$url")" || {
-                      echo "Error: Request failed: $url" >&2
-                      return 1
-                  }
+                  "$url")" || { echo "Error: Request failed: $url" >&2; return 1; }
 
               if [[ "$status" != "200" ]]; then
-                  echo "GitHub API returned HTTP $status for:" >&2
-                  echo "$url" >&2
-                  if jq -e . "$output" >/dev/null 2>&1; then
-                      jq . "$output" >&2
-                  else
-                      cat "$output" >&2
-                  fi
+                  echo "GitHub API returned HTTP $status for: $url" >&2
+                  jq . "$output" >&2 2>/dev/null || cat "$output" >&2
                   return 1
               fi
           }
 
-          # ---------- GraphQL helper (new — used for stargazers) ----------
           graphql_query() {
-              local query="$1"
-              local variables="$2"
-              local output="$3"
-
-              local payload
-              payload="$(jq -n \
-                  --arg query "$query" \
-                  --argjson variables "$variables" \
+              local query="$1" variables="$2" output="$3" payload
+              payload="$(jq -n --arg query "$query" --argjson variables "$variables" \
                   '{query: $query, variables: $variables}')"
+              curl --silent --show-error --retry 3 --retry-delay 2 --output "$output" \
+                  -X POST -H "Authorization: Bearer $TOKEN" \
+                  -H "Content-Type: application/json" --data "$payload" "$GRAPHQL_URL"
 
-              curl \
-                  --silent \
-                  --show-error \
-                  --retry 3 \
-                  --retry-delay 2 \
-                  --output "$output" \
-                  -X POST \
-                  -H "Authorization: Bearer $TOKEN" \
-                  -H "Content-Type: application/json" \
-                  --data "$payload" \
-                  "$GRAPHQL_URL"
-
-              if jq -e '.errors' "$output" >/dev/null 2>&1; then
-                  echo "GraphQL errors:" >&2
-                  jq '.errors' "$output" >&2
+              if jq -e '(.errors // []) | length > 0' "$output" >/dev/null 2>&1; then
                   return 1
               fi
           }
 
-          # ---------- 1. List all public repositories owned by OWNER ----------
-          echo "Fetching repositories owned by $OWNER..."
 
-          api_get \
-              "$API/users/$OWNER/repos?per_page=100&sort=updated&page=1" \
-              "$tmp/repos.json"
+          echo "Fetching repositories owned by $OWNER..."
+          api_get "$API/users/$OWNER/repos?per_page=100&sort=updated&page=1" "$tmp/repos.json"
 
           page=2
           while :; do
-              api_get \
-                  "$API/users/$OWNER/repos?per_page=100&sort=updated&page=$page" \
-                  "$tmp/repos-page.json"
-
+              api_get "$API/users/$OWNER/repos?per_page=100&sort=updated&page=$page" "$tmp/repos-page.json"
               count="$(jq 'length' "$tmp/repos-page.json")"
               [[ "$count" -gt 0 ]] || break
-
-              jq -s '.[0] + .[1]' \
-                  "$tmp/repos.json" \
-                  "$tmp/repos-page.json" \
-                  > "$tmp/repos-combined.json"
+              jq -s '.[0] + .[1]' "$tmp/repos.json" "$tmp/repos-page.json" > "$tmp/repos-combined.json"
               mv "$tmp/repos-combined.json" "$tmp/repos.json"
               ((page += 1))
           done
@@ -135,90 +90,71 @@ jobs:
 
           repo_count="$(jq 'length' "$tmp/owned-repos.json")"
           echo "Found $repo_count repositories."
+          [[ "$repo_count" -gt 0 ]] || { echo "No repositories found." >&2; exit 1; }
 
-          if [[ "$repo_count" -eq 0 ]]; then
-              echo "No repositories found for $OWNER." >&2
-              exit 1
-          fi
+          # Write repo list to a file (no process substitution → no broken pipe)
+          jq -c '.[] | {owner: .owner.login, name: .name, full_name: .full_name}' \
+              "$tmp/owned-repos.json" > "$tmp/repo-list.jsonl"
 
-          # ---------- 2. Fetch stargazer timestamps via GraphQL ----------
+
           : > "$tmp/stars.jsonl"
 
           STARGAZER_QUERY='
           query($owner: String!, $name: String!, $cursor: String) {
             repository(owner: $owner, name: $name) {
               stargazers(first: 100, after: $cursor) {
-                edges {
-                  starredAt
-                }
-                pageInfo {
-                  endCursor
-                  hasNextPage
-                }
+                edges { starredAt }
+                pageInfo { endCursor hasNextPage }
               }
             }
           }'
 
-          while IFS= read -r repo; do
-              full_name="$(jq -r '.full_name' <<< "$repo")"
-              owner_part="$(jq -r '.owner.login' <<< "$repo")"
-              name_part="$(jq -r '.name' <<< "$repo")"
-              echo "Fetching stars: $full_name"
+          while IFS= read -r repo_line; do
+              repo_owner="$(jq -r '.owner' <<< "$repo_line")"
+              repo_name="$(jq -r '.name' <<< "$repo_line")"
+              repo_full="$(jq -r '.full_name' <<< "$repo_line")"
+              echo "Fetching stars: $repo_full"
 
               cursor="null"
               while :; do
-                  vars="$(jq -n \
-                      --arg owner "$owner_part" \
-                      --arg name "$name_part" \
-                      --argjson cursor "$cursor" \
+                  vars="$(jq -n --arg owner "$repo_owner" --arg name "$repo_name" --argjson cursor "$cursor" \
                       '{owner: $owner, name: $name, cursor: $cursor}')"
 
-                  graphql_query "$STARGAZER_QUERY" "$vars" "$tmp/stargazers.json"
-
-                  jq -r '.data.repository.stargazers.edges[].starredAt // empty' \
-                      "$tmp/stargazers.json" >> "$tmp/stars.jsonl"
-
-                  has_next="$(jq -r '.data.repository.stargazers.pageInfo.hasNextPage' "$tmp/stargazers.json")"
-                  if [[ "$has_next" != "true" ]]; then
+                  if ! graphql_query "$STARGAZER_QUERY" "$vars" "$tmp/stargazers.json"; then
+                      echo "  Warning: GraphQL failed for $repo_full — skipping" >&2
+                      jq '.errors' "$tmp/stargazers.json" >&2 2>/dev/null || true
                       break
                   fi
 
-                  cursor="$(jq -r '.data.repository.stargazers.pageInfo.endCursor' "$tmp/stargazers.json")"
+                  jq -r '.data.repository.stargazers.edges[]?.starredAt // empty' \
+                      "$tmp/stargazers.json" >> "$tmp/stars.jsonl"
+
+                  has_next="$(jq -r '.data.repository.stargazers.pageInfo.hasNextPage // false' "$tmp/stargazers.json")"
+                  [[ "$has_next" == "true" ]] || break
+
+                  cursor="$(jq -r '.data.repository.stargazers.pageInfo.endCursor // ""' "$tmp/stargazers.json")"
+                  [[ -n "$cursor" ]] || break
               done
-          done < <(jq -c '.[]' "$tmp/owned-repos.json")
+          done < "$tmp/repo-list.jsonl"
 
           total_stars="$(wc -l < "$tmp/stars.jsonl" | tr -d ' ')"
           echo "Collected $total_stars star events."
+          [[ "$total_stars" -gt 0 ]] || { echo "No star timestamps collected." >&2; exit 1; }
 
-          # ---------- 3. Aggregate into weekly points ----------
+
           jq -Rn '
-              [inputs
-               | fromdateiso8601
-               | . - (. % 604800)]
-              | sort
-              | group_by(.)
-              | map({
-                  timestamp: .[0],
-                  increment: length
-                })
-              | reduce .[] as $week (
-                  {total: 0, points: []};
+              [inputs | fromdateiso8601 | . - (. % 604800)]
+              | sort | group_by(.)
+              | map({timestamp: .[0], increment: length})
+              | reduce .[] as $week ({total: 0, points: []};
                   .total += $week.increment
-                  | .points += [{
-                      timestamp: $week.timestamp,
-                      total: .total
-                    }]
-                )
+                  | .points += [{timestamp: $week.timestamp, total: .total}])
               | .points
           ' "$tmp/stars.jsonl" > "$tmp/points.json"
 
           point_count="$(jq 'length' "$tmp/points.json")"
-          if [[ "$point_count" -eq 0 ]]; then
-              echo "No star timestamps found. No chart generated." >&2
-              exit 1
-          fi
+          [[ "$point_count" -gt 0 ]] || { echo "No points generated." >&2; exit 1; }
 
-          # ---------- 4. Build SVG (unchanged) ----------
           WIDTH=1000
           HEIGHT=420
           LEFT=75
@@ -316,127 +252,74 @@ jobs:
               </pattern>
             </defs>
 
-            <rect width="100%" height="100%" rx="16"
-                  fill="url(#background)"/>
+            <rect width="100%" height="100%" rx="16" fill="url(#background)"/>
+            <rect width="100%" height="100%" rx="16" fill="url(#grid)"/>
 
-            <rect width="100%" height="100%" rx="16"
-                  fill="url(#grid)"/>
-
-            <text x="$LEFT" y="32"
-                  fill="#8ba3c7"
-                  font-family="sans-serif"
-                  font-size="11"
-                  font-weight="600"
-                  letter-spacing="2">
+            <text x="$LEFT" y="32" fill="#8ba3c7" font-family="sans-serif"
+                  font-size="11" font-weight="600" letter-spacing="2">
               GITHUB STAR HISTORY
             </text>
 
-            <text x="$LEFT" y="65"
-                  fill="#ffffff"
-                  font-family="sans-serif"
-                  font-size="22"
-                  font-weight="700">
+            <text x="$LEFT" y="65" fill="#ffffff" font-family="sans-serif"
+                  font-size="22" font-weight="700">
               🦆 QuackHack-McBLindy
             </text>
 
-            <text x="$((WIDTH - RIGHT))" y="29"
-                  fill="#7d91ad"
-                  font-family="sans-serif"
-                  font-size="10"
-                  text-anchor="middle"
-                  letter-spacing="1.5">
+            <text x="$((WIDTH - RIGHT))" y="29" fill="#7d91ad"
+                  font-family="sans-serif" font-size="10"
+                  text-anchor="middle" letter-spacing="1.5">
               TOTAL STARS
             </text>
 
-            <text x="$((WIDTH / 2))" y="63"
-                  fill="#00e5ff"
-                  stroke="#000000"
-                  stroke-width="1.8"
-                  paint-order="stroke fill"
-                  stroke-linejoin="round"
-                  font-family="sans-serif"
-                  font-size="27"
-                  font-weight="700"
-                  text-anchor="middle">
+            <text x="$((WIDTH / 2))" y="63" fill="#00e5ff"
+                  stroke="#000000" stroke-width="1.8" paint-order="stroke fill"
+                  stroke-linejoin="round" font-family="sans-serif"
+                  font-size="27" font-weight="700" text-anchor="middle">
               ★ $latest
             </text>
 
-            <path d="$path"
-                  fill="none"
-                  stroke="#00c8ff"
-                  stroke-width="12"
-                  opacity="0.22"
-                  filter="url(#softGlow)"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"/>
+            <path d="$path" fill="none" stroke="#00c8ff" stroke-width="12"
+                  opacity="0.22" filter="url(#softGlow)"
+                  stroke-linecap="round" stroke-linejoin="round"/>
 
             <path d="$path L $((WIDTH - RIGHT)) $((HEIGHT - BOTTOM)) L $LEFT $((HEIGHT - BOTTOM)) Z"
-                  fill="url(#area)"
-                  stroke="none"/>
+                  fill="url(#area)" stroke="none"/>
 
-            <path d="$path"
-                  fill="none"
-                  stroke="#00e5ff"
-                  stroke-width="3"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
+            <path d="$path" fill="none" stroke="#00e5ff" stroke-width="3"
+                  stroke-linecap="round" stroke-linejoin="round"
                   filter="url(#glow)"/>
 
-            <path d="$path"
-                  fill="none"
-                  stroke="#b9f7ff"
-                  stroke-width="1"
-                  opacity="0.85"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"/>
+            <path d="$path" fill="none" stroke="#b9f7ff" stroke-width="1"
+                  opacity="0.85" stroke-linecap="round" stroke-linejoin="round"/>
 
-            <circle cx="$((WIDTH - RIGHT))"
-                    cy="$last_y"
-                    r="9"
-                    fill="#00e5ff"
-                    opacity="0.18"
-                    filter="url(#softGlow)"/>
+            <circle cx="$((WIDTH - RIGHT))" cy="$last_y" r="9"
+                    fill="#00e5ff" opacity="0.18" filter="url(#softGlow)"/>
 
-            <circle cx="$((WIDTH - RIGHT))"
-                    cy="$last_y"
-                    r="4"
-                    fill="#ffffff"
-                    stroke="#00e5ff"
-                    stroke-width="2"
+            <circle cx="$((WIDTH - RIGHT))" cy="$last_y" r="4"
+                    fill="#ffffff" stroke="#00e5ff" stroke-width="2"
                     filter="url(#glow)"/>
 
             <line x1="$LEFT" y1="$((HEIGHT - BOTTOM))"
                   x2="$((WIDTH - RIGHT))" y2="$((HEIGHT - BOTTOM))"
-                  stroke="#30435f"
-                  stroke-width="1"/>
+                  stroke="#30435f" stroke-width="1"/>
 
-            <text x="$LEFT" y="$((HEIGHT - 25))"
-                  fill="#7185a3"
-                  font-family="sans-serif"
-                  font-size="12">
+            <text x="$LEFT" y="$((HEIGHT - 25))" fill="#7185a3"
+                  font-family="sans-serif" font-size="12">
               $first_date
             </text>
 
-            <text x="$((WIDTH - RIGHT))" y="$((HEIGHT - 25))"
-                  fill="#7185a3"
-                  font-family="sans-serif"
-                  font-size="12"
-                  text-anchor="end">
+            <text x="$((WIDTH - RIGHT))" y="$((HEIGHT - 25))" fill="#7185a3"
+                  font-family="sans-serif" font-size="12" text-anchor="end">
               $last_date
             </text>
 
-            <text x="$LEFT" y="$((HEIGHT - 45))"
-                  fill="#00e5ff"
-                  font-family="sans-serif"
-                  font-size="11">
+            <text x="$LEFT" y="$((HEIGHT - 45))" fill="#00e5ff"
+                  font-family="sans-serif" font-size="11">
               ● $repo_count repositories tracked
             </text>
 
-            <text x="$((WIDTH - RIGHT))" y="$((HEIGHT - 45))"
-                  fill="#7185a3"
-                  font-family="sans-serif"
-                  font-size="11"
-                  text-anchor="end">
+            <text x="$((WIDTH - RIGHT))" y="$((HEIGHT - 45))" fill="#7185a3"
+                  font-family="sans-serif" font-size="11" text-anchor="end">
               LIVE STAR HISTORY
             </text>
 
@@ -446,9 +329,8 @@ jobs:
           echo "Chart written to $OUTPUT"
           echo "Total stars: $latest"
 
-          # ---------- 5. Commit and push if changed ----------
-          git add "$OUTPUT"
 
+          git add "$OUTPUT"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 

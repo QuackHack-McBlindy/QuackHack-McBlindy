@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 OWNER="${GITHUB_OWNER:-QuackHack-McBlindy}"
-OUTPUT="${OUTPUT_FILE:-home/total-stars.svg}"
+OUTPUT="${OUTPUT_FILE:-total-stars.svg}"
 API="https://api.github.com"
 API_VERSION="2026-03-10"
 

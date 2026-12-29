@@ -28,6 +28,7 @@ jobs:
           OUTPUT="total-stars.svg"
           API="https://api.github.com"
           API_VERSION="2022-11-28"
+          GRAPHQL_URL="https://api.github.com/graphql"
 
           TOKEN="${{ github.token }}"
 
@@ -39,6 +40,7 @@ jobs:
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
 
+          # ---------- REST helper (still used for listing repositories) ----------
           api_get() {
               local url="$1"
               local output="$2"
@@ -72,6 +74,38 @@ jobs:
               fi
           }
 
+          # ---------- GraphQL helper (new — used for stargazers) ----------
+          graphql_query() {
+              local query="$1"
+              local variables="$2"
+              local output="$3"
+
+              local payload
+              payload="$(jq -n \
+                  --arg query "$query" \
+                  --argjson variables "$variables" \
+                  '{query: $query, variables: $variables}')"
+
+              curl \
+                  --silent \
+                  --show-error \
+                  --retry 3 \
+                  --retry-delay 2 \
+                  --output "$output" \
+                  -X POST \
+                  -H "Authorization: Bearer $TOKEN" \
+                  -H "Content-Type: application/json" \
+                  --data "$payload" \
+                  "$GRAPHQL_URL"
+
+              if jq -e '.errors' "$output" >/dev/null 2>&1; then
+                  echo "GraphQL errors:" >&2
+                  jq '.errors' "$output" >&2
+                  return 1
+              fi
+          }
+
+          # ---------- 1. List all public repositories owned by OWNER ----------
           echo "Fetching repositories owned by $OWNER..."
 
           api_get \
@@ -79,7 +113,6 @@ jobs:
               "$tmp/repos.json"
 
           page=2
-
           while :; do
               api_get \
                   "$API/users/$OWNER/repos?per_page=100&sort=updated&page=$page" \
@@ -92,9 +125,7 @@ jobs:
                   "$tmp/repos.json" \
                   "$tmp/repos-page.json" \
                   > "$tmp/repos-combined.json"
-
               mv "$tmp/repos-combined.json" "$tmp/repos.json"
-
               ((page += 1))
           done
 
@@ -103,7 +134,6 @@ jobs:
               "$tmp/repos.json" > "$tmp/owned-repos.json"
 
           repo_count="$(jq 'length' "$tmp/owned-repos.json")"
-
           echo "Found $repo_count repositories."
 
           if [[ "$repo_count" -eq 0 ]]; then
@@ -111,36 +141,56 @@ jobs:
               exit 1
           fi
 
+          # ---------- 2. Fetch stargazer timestamps via GraphQL ----------
           : > "$tmp/stars.jsonl"
+
+          STARGAZER_QUERY='
+          query($owner: String!, $name: String!, $cursor: String) {
+            repository(owner: $owner, name: $name) {
+              stargazers(first: 100, after: $cursor) {
+                edges {
+                  starredAt
+                }
+                pageInfo {
+                  endCursor
+                  hasNextPage
+                }
+              }
+            }
+          }'
 
           while IFS= read -r repo; do
               full_name="$(jq -r '.full_name' <<< "$repo")"
+              owner_part="$(jq -r '.owner.login' <<< "$repo")"
+              name_part="$(jq -r '.name' <<< "$repo")"
               echo "Fetching stars: $full_name"
 
-              page=1
-
+              cursor="null"
               while :; do
-                  url="$API/repos/$full_name/stargazers?per_page=100&page=$page"
+                  vars="$(jq -n \
+                      --arg owner "$owner_part" \
+                      --arg name "$name_part" \
+                      --argjson cursor "$cursor" \
+                      '{owner: $owner, name: $name, cursor: $cursor}')"
 
-                  api_get \
-                      "$url" \
-                      "$tmp/stargazers.json" \
-                      "application/vnd.github.star+json"
+                  graphql_query "$STARGAZER_QUERY" "$vars" "$tmp/stargazers.json"
 
-                  count="$(jq 'length' "$tmp/stargazers.json")"
-                  [[ "$count" -gt 0 ]] || break
-
-                  jq -r '.[].starred_at // empty' \
+                  jq -r '.data.repository.stargazers.edges[].starredAt // empty' \
                       "$tmp/stargazers.json" >> "$tmp/stars.jsonl"
 
-                  ((page += 1))
+                  has_next="$(jq -r '.data.repository.stargazers.pageInfo.hasNextPage' "$tmp/stargazers.json")"
+                  if [[ "$has_next" != "true" ]]; then
+                      break
+                  fi
+
+                  cursor="$(jq -r '.data.repository.stargazers.pageInfo.endCursor' "$tmp/stargazers.json")"
               done
           done < <(jq -c '.[]' "$tmp/owned-repos.json")
 
           total_stars="$(wc -l < "$tmp/stars.jsonl" | tr -d ' ')"
-
           echo "Collected $total_stars star events."
 
+          # ---------- 3. Aggregate into weekly points ----------
           jq -Rn '
               [inputs
                | fromdateiso8601
@@ -163,19 +213,18 @@ jobs:
           ' "$tmp/stars.jsonl" > "$tmp/points.json"
 
           point_count="$(jq 'length' "$tmp/points.json")"
-
           if [[ "$point_count" -eq 0 ]]; then
               echo "No star timestamps found. No chart generated." >&2
               exit 1
           fi
 
+          # ---------- 4. Build SVG (unchanged) ----------
           WIDTH=1000
           HEIGHT=420
           LEFT=75
           RIGHT=35
           TOP=45
           BOTTOM=65
-
           PLOT_WIDTH=$((WIDTH - LEFT - RIGHT))
           PLOT_HEIGHT=$((HEIGHT - TOP - BOTTOM))
 
@@ -185,7 +234,6 @@ jobs:
 
           time_range=$((last_time - first_time))
           ((time_range > 0)) || time_range=1
-
           ((max_stars > 0)) || max_stars=1
 
           jq -r \
@@ -398,6 +446,7 @@ jobs:
           echo "Chart written to $OUTPUT"
           echo "Total stars: $latest"
 
+          # ---------- 5. Commit and push if changed ----------
           git add "$OUTPUT"
 
           git config user.name "github-actions[bot]"

@@ -27,6 +27,11 @@
 - **🔴** [PokéNix](https://github.com/QuackHack-McBlindy/pokenix) **- pokémon collection website builder.**  
 - **💼** [portfolio](https://quackhack-mcblindy.com/) **- QuackHack-McBLindy.com**  
 
+## **Star History**
+
+<img src="total-stars.svg" alt="QuackHack-McBLindy Star History" width="420px">
+
+
 ## **☕**  
 
 > 🦯🦆 says ▶ Hi! I'm QuackHack-McBlindy!  

@@ -34,7 +34,7 @@
 
 ## **Star History**
 
-<img src="total-stars.svg" alt="QuackHack-McBLindy Star History" width="600px">
+<img src="https://raw.githubusercontent.com/QuackHack-McBlindy/dotfiles/b71f8e59e53d464b3b1f002ce07bbe4e87f2d167/home/total-stars.svg" alt="QuackHack-McBLindy Star History" width="600px">
 
 
 ## **☕**  
